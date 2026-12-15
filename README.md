@@ -38,6 +38,14 @@ Personal AI agents are exploding in popularity, but nearly all of them still rou
 
 OpenJarvis is that stack. It is a framework for local-first personal AI, built around three core ideas: shared primitives for building on-device agents; evaluations that treat energy, FLOPs, latency, and dollar cost as first-class constraints alongside accuracy; and a learning loop that improves models using local trace data. The goal is simple: make it possible to build personal AI agents that run locally by default, calling the cloud only when truly necessary. OpenJarvis aims to be both a research platform and a production foundation for local AI, in the spirit of PyTorch.
 
+## Run on this Windows PC (this fork)
+
+Double-click **`Start-Jarvis.bat`** (or the *OpenJarvis* Desktop shortcut). It
+starts Ollama, the local API (port 8000) and opens the GUI at
+<http://127.0.0.1:5173>. Close the window to stop. First run on a new PC needs
+[uv](https://docs.astral.sh/uv/), [Ollama](https://ollama.com/) and Node.js 22+;
+then `ollama pull qwen3.5:2b` and `uv run jarvis init --engine ollama`.
+
 ## Installation
 
 Pick your platform and run one command. Each installer handles [uv](https://docs.astral.sh/uv/), the Python venv, Ollama, and a starter model — about 3 minutes on broadband.
