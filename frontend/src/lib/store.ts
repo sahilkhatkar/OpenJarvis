@@ -122,9 +122,10 @@ function loadSettings(): Settings {
     defaultAgent: '',
     temperature: 0.7,
     maxTokens: 4096,
-    speechEnabled: false,
-    voiceOutputEnabled: false,
-    voiceAutoplay: false,
+    // This fork: talk to Jarvis by voice and hear replies out loud by default.
+    speechEnabled: true,
+    voiceOutputEnabled: true,
+    voiceAutoplay: true,
     timeZone: '',
   };
   try {

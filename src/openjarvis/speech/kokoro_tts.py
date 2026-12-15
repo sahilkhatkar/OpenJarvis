@@ -16,6 +16,7 @@ from __future__ import annotations
 import builtins
 import io
 import logging
+import re
 import sys
 import threading
 import types
@@ -44,6 +45,36 @@ _VOICE_PREFIX_TO_LANG: Dict[str, str] = {
 
 _DEFAULT_LANG_CODE = "a"
 _DEFAULT_VOICE_ID = "af_heart"
+
+# Mixed Hindi/English: Devanagari runs are spoken with a Hindi voice of the
+# same gender as the configured voice, everything else with the configured one.
+_DEVANAGARI = re.compile(r"[ऀ-ॿ]")
+_LATIN = re.compile(r"[A-Za-z]")
+_HINDI_VOICE_BY_GENDER = {"f": "hf_alpha", "m": "hm_omega"}
+_ENGLISH_VOICE_BY_GENDER = {"f": "af_heart", "m": "am_michael"}
+
+
+def _split_by_script(text: str) -> List[tuple[bool, str]]:
+    """Split *text* into ``(is_hindi, chunk)`` runs by script.
+
+    Words without letters (digits, punctuation) stay with the current run so
+    numbers are read in the surrounding language.
+    """
+    runs: List[tuple[bool, str]] = []
+    for token in re.split(r"(\s+)", text):
+        if not token:
+            continue
+        if _DEVANAGARI.search(token):
+            is_hindi: bool | None = True
+        elif _LATIN.search(token):
+            is_hindi = False
+        else:
+            is_hindi = None
+        if runs and (is_hindi is None or runs[-1][0] == is_hindi):
+            runs[-1] = (runs[-1][0], runs[-1][1] + token)
+        else:
+            runs.append((bool(is_hindi), token))
+    return [(h, chunk.strip()) for h, chunk in runs if chunk.strip()]
 # Passed explicitly: KModel and KPipeline both print a "Defaulting repo_id"
 # warning to stdout when it is omitted, which lands mid-conversation in voice mode.
 _KOKORO_REPO_ID = "hexgrad/Kokoro-82M"
@@ -283,11 +314,30 @@ class KokoroTTSBackend(TTSBackend):
         import soundfile as sf
 
         lang_code = self._lang_for_voice(voice_id)
+        segments = [(voice_id, text)]
+        if lang_code in {"a", "b", "h"} and _DEVANAGARI.search(text):
+            gender = voice_id[1:2] if len(voice_id) > 1 else "f"
+            hindi_voice = (
+                voice_id
+                if lang_code == "h"
+                else _HINDI_VOICE_BY_GENDER.get(gender, "hf_alpha")
+            )
+            english_voice = (
+                _ENGLISH_VOICE_BY_GENDER.get(gender, _DEFAULT_VOICE_ID)
+                if lang_code == "h"
+                else voice_id
+            )
+            segments = [
+                (hindi_voice if is_hindi else english_voice, chunk)
+                for is_hindi, chunk in _split_by_script(text)
+            ]
+
+        samples = []
         with self._pipeline_lock:
-            pipeline = self._ensure_pipeline(lang_code)
-            samples = []
-            for _, _, audio in pipeline(text, voice=voice_id, speed=speed):
-                samples.append(audio)
+            for seg_voice, seg_text in segments:
+                pipeline = self._ensure_pipeline(self._lang_for_voice(seg_voice))
+                for _, _, audio in pipeline(seg_text, voice=seg_voice, speed=speed):
+                    samples.append(audio)
 
         if not samples:
             return TTSResult(
@@ -339,6 +389,11 @@ class KokoroTTSBackend(TTSBackend):
             "zm_yunxi",
             "zm_yunxia",
             "zm_yunyang",
+            # Hindi
+            "hf_alpha",
+            "hf_beta",
+            "hm_omega",
+            "hm_psi",
             # Japanese
             "jf_alpha",
             "jf_gongitsune",

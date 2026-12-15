@@ -44,7 +44,10 @@ Double-click **`Start-Jarvis.bat`** (or the *OpenJarvis* Desktop shortcut). It
 starts Ollama, the local API (port 8000) and opens the GUI at
 <http://127.0.0.1:5173>. Close the window to stop. First run on a new PC needs
 [uv](https://docs.astral.sh/uv/), [Ollama](https://ollama.com/) and Node.js 22+;
-then `ollama pull qwen3.5:2b` and `uv run jarvis init --engine ollama`.
+then `ollama pull qwen3.5:4b` and `uv run jarvis init --engine ollama`.
+Spoken replies use local Kokoro TTS (`--extra voice`) plus
+[espeak-ng](https://github.com/espeak-ng/espeak-ng)
+(`winget install eSpeak-NG.eSpeak-NG`).
 
 ## Installation
 

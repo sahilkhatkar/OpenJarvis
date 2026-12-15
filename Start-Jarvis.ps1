@@ -23,7 +23,21 @@ try {
 # 2. Python deps (first run, or after a git pull)
 if (-not (Test-Path '.venv\Scripts\jarvis.exe')) {
     Write-Host 'Installing Python dependencies (first run)...'
-    uv sync --python 3.12 --extra desktop
+    uv sync --python 3.12 --extra desktop --extra voice
+}
+# Kokoro's English voices need spaCy's small English model (no pip in uv venvs)
+$ErrorActionPreference = 'Continue'
+& .\.venv\Scripts\python.exe -c "import en_core_web_sm" 2>$null
+$hasEnModel = ($LASTEXITCODE -eq 0)
+$ErrorActionPreference = 'Stop'
+if (-not $hasEnModel) {
+    Write-Host 'Installing English speech model (first run)...'
+    uv pip install --python .venv 'en_core_web_sm @ https://github.com/explosion/spacy-models/releases/download/en_core_web_sm-3.8.0/en_core_web_sm-3.8.0-py3-none-any.whl'
+}
+# Kokoro (spoken replies) uses espeak-ng for unknown words
+if (-not (Get-Command espeak-ng -ErrorAction SilentlyContinue) -and
+    (Test-Path 'C:\Program Files\eSpeak NG')) {
+    $env:Path += ';C:\Program Files\eSpeak NG'
 }
 
 # 3. Frontend deps (needs npm >= 11.19, so use a pinned npm via npx)
