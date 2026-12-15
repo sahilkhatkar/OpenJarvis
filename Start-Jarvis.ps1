@@ -1,6 +1,7 @@
 # Start OpenJarvis on this Windows PC: makes sure Ollama is running,
 # then starts the local API + browser GUI (http://127.0.0.1:5173).
-# With -Talk: hands-free voice conversation in this window instead of the GUI.
+# With -Talk: opens the GUI in hands-free Talk mode (?talk=1).
+# Terminal-only voice chat: .venv\Scripts\jarvis.exe chat --hands-free
 # Close this window to stop Jarvis.
 param([switch]$Talk)
 
@@ -42,12 +43,6 @@ if (-not (Get-Command espeak-ng -ErrorAction SilentlyContinue) -and
     $env:Path += ';C:\Program Files\eSpeak NG'
 }
 
-if ($Talk) {
-    Write-Host 'Starting hands-free voice chat. Just talk; say "bye Jarvis" to stop.'
-    & .\.venv\Scripts\jarvis.exe chat --hands-free --skip-runtime-panel
-    exit $LASTEXITCODE
-}
-
 # 3. Frontend deps (needs npm >= 11.19, so use a pinned npm via npx)
 if (-not (Test-Path 'frontend\node_modules\.bin\vite.cmd')) {
     Write-Host 'Installing frontend dependencies (first run)...'
@@ -57,5 +52,21 @@ if (-not (Test-Path 'frontend\node_modules\.bin\vite.cmd')) {
 }
 
 # 4. API server + GUI, opens the default browser
-Write-Host 'Starting OpenJarvis GUI at http://127.0.0.1:5173 ...'
-& .\.venv\Scripts\jarvis.exe gui
+if ($Talk) {
+    # Open the GUI straight into hands-free Talk mode once it is up.
+    Write-Host 'Starting OpenJarvis Talk mode ...'
+    Start-Job -ScriptBlock {
+        for ($i = 0; $i -lt 180; $i++) {
+            try {
+                Invoke-WebRequest -UseBasicParsing http://127.0.0.1:5173 -TimeoutSec 2 | Out-Null
+                Invoke-WebRequest -UseBasicParsing http://127.0.0.1:8000/health -TimeoutSec 2 | Out-Null
+                Start-Process 'http://127.0.0.1:5173/?talk=1'
+                return
+            } catch { Start-Sleep -Seconds 2 }
+        }
+    } | Out-Null
+    & .\.venv\Scripts\jarvis.exe gui --no-browser
+} else {
+    Write-Host 'Starting OpenJarvis GUI at http://127.0.0.1:5173 ...'
+    & .\.venv\Scripts\jarvis.exe gui
+}

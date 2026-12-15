@@ -6,7 +6,7 @@ import logging
 import os
 import tempfile
 from inspect import signature
-from typing import List, Optional
+from typing import Any, List, Optional
 
 from openjarvis.core.registry import SpeechRegistry
 from openjarvis.speech._stubs import Segment, SpeechBackend, TranscriptionResult
@@ -36,10 +36,15 @@ class FasterWhisperBackend(SpeechBackend):
         model_size: str = "base",
         device: str = "auto",
         compute_type: str = "float16",
+        language: str = "",
     ) -> None:
         self._model_size = model_size
         self._device = device
         self._compute_type = compute_type
+        # Default when a caller passes no language. "hi,en" restricts
+        # auto-detection to those languages (noise is otherwise often
+        # "detected" as Japanese, Urdu, ...).
+        self._language = (language or "").strip()
         self._model: Optional[WhisperModel] = None
         self._last_error: Optional[str] = None
 
@@ -97,6 +102,16 @@ class FasterWhisperBackend(SpeechBackend):
         self._last_error = None
         return self._model
 
+    @staticmethod
+    def _pick_language(model: Any, path: str, allowed: list[str]) -> str:
+        """Return the most likely of *allowed* languages for the audio file."""
+        from faster_whisper.audio import decode_audio
+
+        audio = decode_audio(path, sampling_rate=16000)
+        _, _, all_probs = model.detect_language(audio)
+        probs = dict(all_probs)
+        return max(allowed, key=lambda code: probs.get(code, 0.0))
+
     def transcribe(
         self,
         audio: bytes,
@@ -120,8 +135,16 @@ class FasterWhisperBackend(SpeechBackend):
                     tmp.write(audio)
 
                 kwargs: dict = {}
-                if language:
-                    kwargs["language"] = language
+                allowed = [
+                    code.strip()
+                    for code in (language or self._language).split(",")
+                    if code.strip()
+                ]
+                if len(allowed) > 1:
+                    kwargs["language"] = self._pick_language(model, tmp.name, allowed)
+                    kwargs["vad_filter"] = True
+                elif allowed:
+                    kwargs["language"] = allowed[0]
                 # Older supported Faster-Whisper releases lack this keyword.
                 if hotwords and "hotwords" in signature(model.transcribe).parameters:
                     # A vocabulary hint fixes names Whisper otherwise

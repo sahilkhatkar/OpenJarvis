@@ -1,5 +1,5 @@
 import { useState, useRef, useCallback, useEffect } from 'react';
-import { Send, Square, Paperclip, Search } from 'lucide-react';
+import { Send, Square, Paperclip, Search, AudioLines } from 'lucide-react';
 import { toast } from 'sonner';
 import { useAppStore, generateId } from '../../lib/store';
 import { streamChat, streamResearch } from '../../lib/sse';
@@ -13,6 +13,45 @@ import {
 } from '../../lib/chat-telemetry';
 import { MicButton } from './MicButton';
 import { useSpeech } from '../../hooks/useSpeech';
+import { useVoiceActivity, type ListenPhase } from '../../hooks/useVoiceActivity';
+import { useTtsStore } from '../../lib/tts';
+
+type TalkPhase = 'off' | ListenPhase | 'thinking' | 'speaking';
+
+const TALK_LABELS: Record<TalkPhase, string> = {
+  off: '',
+  waiting: 'Listening… bolo / speak',
+  hearing: 'Sun raha hoon… / Hearing you…',
+  transcribing: 'Samajh raha hoon… / Transcribing…',
+  thinking: 'Soch raha hoon… / Thinking…',
+  speaking: 'Bol raha hoon… / Speaking…',
+};
+
+/** Resolve once the reply that just finished streaming has been read aloud. */
+async function waitForReplySpoken(isActive: () => boolean): Promise<void> {
+  const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+  const lastAssistantId = () => {
+    const msgs = useAppStore.getState().messages;
+    const last = msgs[msgs.length - 1];
+    return last?.role === 'assistant' ? last.id : null;
+  };
+  const id = lastAssistantId();
+  if (!id) return;
+  // Autoplay starts shortly after the stream ends; give synthesis time to begin.
+  const startDeadline = Date.now() + 15_000;
+  while (isActive() && Date.now() < startDeadline) {
+    const tts = useTtsStore.getState();
+    if (tts.speakingId === id || tts.errorId === id || tts.available === false) break;
+    await sleep(150);
+  }
+  while (isActive()) {
+    const tts = useTtsStore.getState();
+    if (tts.speakingId !== id) break;
+    await sleep(150);
+  }
+  // Let the speaker's tail die out so the mic does not hear Jarvis himself.
+  await sleep(400);
+}
 import type {
   ChatMessage,
   MessageTelemetry,
@@ -172,8 +211,8 @@ export function InputArea() {
     resetStream();
   }, [resetStream]);
 
-  const sendMessage = useCallback(async () => {
-    const content = input.trim();
+  const sendMessage = useCallback(async (override?: string) => {
+    const content = (typeof override === 'string' ? override : input).trim();
     if (!content || streamState.isStreaming) return;
     if (!selectedModel) {
       toast.error('Pick a model first (⌘K)');
@@ -553,8 +592,145 @@ export function InputArea() {
     }
   };
 
+  // ── Hands-free Talk mode: listen → send → hear reply → listen again ──
+  const { listen, cancel: cancelListen } = useVoiceActivity();
+  const [talkPhase, setTalkPhase] = useState<TalkPhase>('off');
+  const talkActiveRef = useRef(false);
+  // The loop outlives renders, so always call the latest sendMessage
+  // (it closes over the active conversation, which the first turn creates).
+  const sendRef = useRef(sendMessage);
+  sendRef.current = sendMessage;
+
+  const stopTalk = useCallback(() => {
+    talkActiveRef.current = false;
+    cancelListen();
+    useTtsStore.getState().stop();
+    setTalkPhase('off');
+  }, [cancelListen]);
+
+  const startTalk = useCallback(async () => {
+    if (talkActiveRef.current) return;
+    if (!selectedModel) {
+      toast.error('Pick a model first (⌘K)');
+      return;
+    }
+    talkActiveRef.current = true;
+    useAppStore.getState().updateSettings({
+      speechEnabled: true,
+      voiceOutputEnabled: true,
+      voiceAutoplay: true,
+    });
+    void useTtsStore.getState().ensureHealth();
+    const active = () => talkActiveRef.current;
+    try {
+      while (active()) {
+        const text = await listen((p) => active() && setTalkPhase(p));
+        if (!active() || text === null) break;
+        if (!text) continue;
+        setTalkPhase('thinking');
+        await sendRef.current(text);
+        if (!active()) break;
+        setTalkPhase('speaking');
+        await waitForReplySpoken(active);
+      }
+    } catch (err) {
+      toast.error(
+        err instanceof Error && err.name === 'NotAllowedError'
+          ? 'Microphone access denied'
+          : `Talk mode stopped: ${err instanceof Error ? err.message : String(err)}`,
+        { duration: 8000 },
+      );
+    } finally {
+      talkActiveRef.current = false;
+      setTalkPhase('off');
+    }
+  }, [listen, selectedModel]);
+
+  useEffect(() => () => {
+    talkActiveRef.current = false;
+  }, []);
+
+  // `?talk=1` (used by Talk-Jarvis.bat) shows a one-tap start screen:
+  // browsers only allow mic + audio playback after a user gesture.
+  const [talkInvite, setTalkInvite] = useState(
+    () => new URLSearchParams(window.location.search).has('talk'),
+  );
+  const talkOn = talkPhase !== 'off';
+
   return (
     <div className="px-4 pb-4 pt-2" style={{ maxWidth: 'var(--chat-max-width)', margin: '0 auto', width: '100%' }}>
+      {talkInvite && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center"
+          style={{ background: 'rgba(0,0,0,0.6)', backdropFilter: 'blur(4px)' }}
+        >
+          <button
+            type="button"
+            disabled={!selectedModel}
+            onClick={() => {
+              setTalkInvite(false);
+              void startTalk();
+            }}
+            className="flex flex-col items-center gap-4 px-10 py-8 rounded-3xl cursor-pointer disabled:opacity-50 disabled:cursor-default"
+            style={{
+              background: 'var(--color-bg-secondary)',
+              color: 'var(--color-text)',
+              border: '1px solid var(--color-accent)',
+              boxShadow: 'var(--shadow-lg)',
+            }}
+          >
+            <span
+              className="flex items-center justify-center w-20 h-20 rounded-full"
+              style={{ background: 'var(--color-accent)', color: 'var(--color-on-accent)' }}
+            >
+              <AudioLines size={40} />
+            </span>
+            <span className="text-lg font-semibold">Tap to talk to Jarvis</span>
+            <span className="text-sm" style={{ color: 'var(--color-text-secondary)' }}>
+              {selectedModel ? 'Baat karne ke liye dabaiye' : 'Loading model…'}
+            </span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setTalkInvite(false)}
+            className="absolute top-4 right-4 text-sm px-3 py-1 rounded-lg cursor-pointer"
+            style={{ color: 'var(--color-text-secondary)' }}
+          >
+            Skip
+          </button>
+        </div>
+      )}
+      {talkOn && (
+        <div
+          className="mb-2 flex items-center justify-between gap-3 px-4 py-2.5 rounded-2xl"
+          style={{
+            background: 'var(--color-accent-subtle, var(--color-bg-secondary))',
+            border: '1px solid var(--color-accent)',
+          }}
+          role="status"
+          aria-live="polite"
+        >
+          <div className="flex items-center gap-2.5 text-sm" style={{ color: 'var(--color-text)' }}>
+            <span
+              className="w-2.5 h-2.5 rounded-full"
+              style={{
+                background: talkPhase === 'hearing' ? 'var(--color-error)' : 'var(--color-accent)',
+                animation: 'pulse 1.2s ease-in-out infinite',
+              }}
+            />
+            <span className="font-medium">Talk mode</span>
+            <span style={{ color: 'var(--color-text-secondary)' }}>{TALK_LABELS[talkPhase]}</span>
+          </div>
+          <button
+            type="button"
+            onClick={stopTalk}
+            className="text-xs px-3 py-1 rounded-lg cursor-pointer"
+            style={{ background: 'var(--color-error)', color: 'white' }}
+          >
+            Stop
+          </button>
+        </div>
+      )}
       <div className="mb-2 flex flex-col gap-1">
         <div className="flex items-center gap-2">
           <button
@@ -617,6 +793,20 @@ export function InputArea() {
           </button>
         ) : (
           <div className="flex items-center gap-1">
+            <button
+              type="button"
+              onClick={() => (talkOn ? stopTalk() : void startTalk())}
+              disabled={!speechAvailable || !selectedModel || modelLoading}
+              title={talkOn ? 'Stop Talk mode' : 'Talk mode: hands-free conversation'}
+              aria-pressed={talkOn}
+              className="p-2 rounded-xl transition-colors shrink-0 cursor-pointer disabled:opacity-30 disabled:cursor-default"
+              style={{
+                background: talkOn ? 'var(--color-accent)' : 'transparent',
+                color: talkOn ? 'white' : 'var(--color-text-secondary)',
+              }}
+            >
+              <AudioLines size={16} />
+            </button>
             <MicButton
               state={speechState}
               onClick={handleMicClick}
@@ -624,7 +814,7 @@ export function InputArea() {
               reason={micReason}
             />
             <button
-              onClick={sendMessage}
+              onClick={() => sendMessage()}
               disabled={streamState.isStreaming || !input.trim() || modelLoading || !selectedModel}
               title={selectedModel ? 'Send message' : 'Pick a model first (⌘K)'}
               className="p-2 rounded-xl transition-colors shrink-0 cursor-pointer disabled:opacity-30 disabled:cursor-default"
