@@ -13,7 +13,14 @@ from rich.markup import escape
 
 from openjarvis.cli._runtime_panel import runtime_cli_options
 from openjarvis.cli._tool_names import resolve_tool_names
-from openjarvis.cli._voice_chat import VOICE_EXIT, VoiceSession, read_voice_input, speak
+from openjarvis.cli._voice_chat import (
+    VOICE_EXIT,
+    VoiceSession,
+    is_voice_goodbye,
+    read_voice_input,
+    record_voice,
+    speak,
+)
 from openjarvis.core.config import load_config
 from openjarvis.core.events import EventBus
 from openjarvis.core.types import Message, Role
@@ -117,6 +124,17 @@ def _read_input(prompt: str = "You> ") -> Optional[str]:
     default=False,
     help="Enable voice I/O: mic input with silence detection + TTS response playback.",
 )
+@click.option(
+    "--hands-free",
+    "hands_free",
+    is_flag=True,
+    default=False,
+    help=(
+        "Continuous voice conversation (implies --voice): always listening, "
+        "replies spoken aloud, then listens again. Say 'bye Jarvis' or press "
+        "Ctrl+C to stop."
+    ),
+)
 @runtime_cli_options
 def chat(
     engine_key: str | None,
@@ -127,6 +145,7 @@ def chat(
     system_prompt: str | None,
     persona_name: str | None,
     voice_mode: bool,
+    hands_free: bool,
     num_ctx: int | None,
     num_gpu: int | None,
     skip_runtime_panel: bool,
@@ -150,6 +169,7 @@ def chat(
     read back via text-to-speech (kokoro local or OpenAI TTS).
     """
     console = Console(stderr=True)
+    voice_mode = voice_mode or hands_free
 
     config = load_config()
     bus = EventBus(record_history=False)
@@ -349,12 +369,19 @@ def chat(
         voice_session.warm_up()
 
     # Print banner
-    voice_hint = (
-        "  [magenta]Voice mode ON[/magenta] — type normally, or press Enter "
-        "to speak; silence stops recording.\n"
-        if voice_mode
-        else ""
-    )
+    if hands_free:
+        voice_hint = (
+            "  [magenta]Hands-free voice ON[/magenta] — just talk; Jarvis "
+            "answers aloud, then listens again. Say 'bye Jarvis' or press "
+            "Ctrl+C to stop.\n"
+        )
+    elif voice_mode:
+        voice_hint = (
+            "  [magenta]Voice mode ON[/magenta] — type normally, or press Enter "
+            "to speak; silence stops recording.\n"
+        )
+    else:
+        voice_hint = ""
     console.print(
         f"[green bold]OpenJarvis Chat[/green bold]\n"
         f"  Engine: [cyan]{_safe_rich_label(engine_name)}[/cyan]  "
@@ -411,6 +438,13 @@ def chat(
             system_prompt_config=config.system_prompt,
         )
         system_prompt = builder.build()
+    if hands_free:
+        system_prompt = (system_prompt or "") + (
+            "\n\n## Spoken conversation\n"
+            "Every reply is read aloud. Answer like a person talking: one to "
+            "three short sentences, no markdown, no bullet points, no emojis, "
+            "no headings. Ask one short follow-up question only if needed."
+        )
 
     history: List[Message] = []
     if system_prompt:
@@ -423,7 +457,14 @@ def chat(
 
         if voice_mode:
             assert voice_session is not None
-            result = read_voice_input(console, voice_session)
+            result = (
+                record_voice(console, voice_session, hands_free=True)
+                if hands_free
+                else read_voice_input(console, voice_session)
+            )
+            if isinstance(result, str) and is_voice_goodbye(result):
+                speak("Bye! / अलविदा!", console, voice_session)
+                result = VOICE_EXIT
             if result is VOICE_EXIT:
                 console.print("\n[dim]Goodbye![/dim]")
                 break

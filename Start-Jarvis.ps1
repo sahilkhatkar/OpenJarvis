@@ -1,6 +1,8 @@
 # Start OpenJarvis on this Windows PC: makes sure Ollama is running,
 # then starts the local API + browser GUI (http://127.0.0.1:5173).
+# With -Talk: hands-free voice conversation in this window instead of the GUI.
 # Close this window to stop Jarvis.
+param([switch]$Talk)
 
 $ErrorActionPreference = 'Stop'
 $Host.UI.RawUI.WindowTitle = 'OpenJarvis'
@@ -38,6 +40,12 @@ if (-not $hasEnModel) {
 if (-not (Get-Command espeak-ng -ErrorAction SilentlyContinue) -and
     (Test-Path 'C:\Program Files\eSpeak NG')) {
     $env:Path += ';C:\Program Files\eSpeak NG'
+}
+
+if ($Talk) {
+    Write-Host 'Starting hands-free voice chat. Just talk; say "bye Jarvis" to stop.'
+    & .\.venv\Scripts\jarvis.exe chat --hands-free --skip-runtime-panel
+    exit $LASTEXITCODE
 }
 
 # 3. Frontend deps (needs npm >= 11.19, so use a pinned npm via npx)

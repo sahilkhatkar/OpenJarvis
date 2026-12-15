@@ -198,6 +198,26 @@ class VoiceSession:
         self._tts_backend = None
 
 
+_GOODBYE_WORDS = (
+    "bye",
+    "goodbye",
+    "good bye",
+    "alvida",
+    "अलविदा",
+    "बाय",
+)
+
+
+def is_voice_goodbye(text: str) -> bool:
+    """True for a short spoken goodbye such as "bye Jarvis" or "अलविदा"."""
+    # Strip punctuation only: ``\w`` would also drop Devanagari vowel signs.
+    words = re.sub(r"[!-/:-@\[-`{-~।॥…“”‘’]", " ", text.lower()).split()
+    if not words or len(words) > 4:
+        return False
+    joined = " ".join(words)
+    return any(re.search(rf"(^|\s){w}(\s|$)", joined) for w in _GOODBYE_WORDS)
+
+
 def read_voice_input(console: Any, session: VoiceSession) -> Optional[str] | object:
     """Accept a typed command/message, or record after an empty submission."""
     try:
@@ -211,8 +231,14 @@ def read_voice_input(console: Any, session: VoiceSession) -> Optional[str] | obj
 def record_voice(
     console: Any,
     session: VoiceSession | None = None,
+    *,
+    hands_free: bool = False,
 ) -> Optional[str] | object:
-    """Record from mic, transcribe, and return text or a loop sentinel."""
+    """Record from mic, transcribe, and return text or a loop sentinel.
+
+    With *hands_free*, wait up to a minute for speech to begin and stay quiet
+    when nothing was said, so the caller can simply keep listening.
+    """
     from openjarvis.speech.voice_io import record_until_silence
 
     active_session = session or VoiceSession()
@@ -228,7 +254,11 @@ def record_voice(
 
     console.print("[dim cyan]Listening… (speak now, stops on silence)[/dim cyan]")
     try:
-        audio_bytes = record_until_silence()
+        audio_bytes = (
+            record_until_silence(startup_silence_seconds=60.0)
+            if hands_free
+            else record_until_silence()
+        )
     except KeyboardInterrupt:
         return VOICE_EXIT
     except Exception as exc:
@@ -248,7 +278,8 @@ def record_voice(
         if text:
             console.print(f"[bold]You (voice):[/bold] {_terminal_safe_text(text)}")
             return text
-        console.print("[dim]Nothing heard — try again.[/dim]")
+        if not hands_free:
+            console.print("[dim]Nothing heard — try again.[/dim]")
         return None
     except Exception as exc:
         console.print(f"[red]Transcription error: {_terminal_safe_text(exc)}[/red]")
